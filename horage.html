@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>グラフィティ・ガード：タクティカル・スロー</title>
+    <style>
+        :root { --main: #00ffaa; --enemy: #ff3366; --bg: #0d1117; --accent: #ffcc00; }
+        body { margin: 0; overflow: hidden; background: var(--bg); color: #fff; font-family: 'Hiragino Kaku Gothic ProN', sans-serif; touch-action: none; user-select: none; }
+        canvas { display: block; }
+        .screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(13, 17, 23, 0.95); z-index: 100; }
+        .hidden { display: none !important; }
+        .btn { background: rgba(255,255,255,0.05); border: 2px solid var(--main); color: var(--main); padding: 15px 30px; font-size: 18px; cursor: pointer; margin: 10px; width: 280px; border-radius: 8px; font-weight: bold; }
+        
+        /* GUI: アドバイス表示（中央上） */
+        #advice-panel { position: absolute; top: 80px; left: 50%; transform: translateX(-50%); width: 80%; text-align: center; pointer-events: none; z-index: 50; }
+        #advice-text { font-size: 18px; font-weight: bold; color: var(--accent); text-shadow: 0 0 10px #000; background: rgba(0,0,0,0.4); padding: 5px 15px; border-radius: 20px; border: 1px solid var(--accent); }
+
+        /* GUI: ステータス表示 */
+        .hp-ui { position: absolute; top: 20px; width: 35%; text-align: center; }
+        .hp-bar-bg { width: 100%; height: 16px; background: #222; border: 2px solid #fff; border-radius: 8px; overflow: hidden; margin-bottom: 5px; }
+        .hp-bar-fill { width: 100%; height: 100%; transition: 0.3s; }
+        .hp-val { font-family: monospace; font-size: 14px; }
+
+        /* GUI: 左下ガイド */
+        #guide-panel { position: absolute; bottom: 20px; left: 20px; background: rgba(0,0,0,0.8); border: 1px solid var(--main); padding: 12px; border-radius: 10px; font-size: 13px; line-height: 1.6; pointer-events: none; }
+        .guide-title { font-weight: bold; color: var(--main); border-bottom: 1px solid var(--main); margin-bottom: 5px; }
+        .guide-item { color: #eee; }
+
+        #energy-container { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); width: 180px; height: 10px; border: 2px solid #fff; border-radius: 5px; overflow: hidden; }
+        #energy-bar { width: 100%; height: 100%; background: var(--accent); }
+    </style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+
+<div id="screen-home" class="screen">
+    <h1 style="color: var(--main); letter-spacing: 4px;">GRAFFITI GUARD</h1>
+    <button class="btn" onclick="UI.goStageSelect()">ミッション開始</button>
+</div>
+
+<div id="screen-stages" class="screen hidden">
+    <h2 style="color: var(--main);">FILE SELECT</h2>
+    <button id="stage1-btn" class="btn" onclick="Game.launch(1)">FILE 01: 緩やかな進軍</button>
+    <button id="stage2-btn" class="btn" onclick="Game.launch(2)">FILE 02: 鉄壁の回廊</button>
+    <button id="stage3-btn" class="btn" onclick="Game.launch(3)">FILE 03: 最終防衛</button>
+    <button class="btn" onclick="UI.goHome()" style="border-color:#666; color:#666;">もどる</button>
+</div>
+
+<div id="game-ui" class="hidden">
+    <div id="advice-panel"><span id="advice-text">状況を確認中...</span></div>
+    
+    <div class="hp-ui" style="left: 20px;">
+        <div class="hp-bar-bg" style="border-color: var(--main);"><div id="p-hp-bar" class="hp-bar-fill" style="background: var(--main);"></div></div>
+        <div class="hp-val">MY BASE: <span id="p-hp-num">100</span></div>
+    </div>
+    <div class="hp-ui" style="right: 20px;">
+        <div class="hp-bar-bg" style="border-color: var(--enemy);"><div id="e-hp-bar" class="hp-bar-fill" style="background: var(--enemy);"></div></div>
+        <div class="hp-val">ENEMY BASE: <span id="e-hp-num">100</span></div>
+    </div>
+
+    <div id="guide-panel">
+        <div class="guide-title">描画アクション</div>
+        <div class="guide-item">● <b>○を描く</b>：兵士召喚 (Cost: 40)</div>
+        <div class="guide-item">● <b>敵をタップ</b>：迎撃指示</div>
+        <div style="font-size:10px; color:#888; margin-top:5px;">※敵は8秒間持続する壁を作ります</div>
+    </div>
+
+    <div id="energy-container"><div id="energy-bar"></div></div>
+</div>
+
+<script>
+const UI = {
+    goHome: () => { hideScreens(); show("screen-home"); Game.state = "HOME"; },
+    goStageSelect: () => {
+        hideScreens(); show("screen-stages");
+        const cleared = parseInt(localStorage.getItem('gg_v4_cleared') || "0");
+        document.getElementById('stage2-btn').disabled = cleared < 1;
+        document.getElementById('stage3-btn').disabled = cleared < 2;
+    }
+};
+
+function hideScreens() { document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden')); document.getElementById('game-ui').classList.add('hidden'); }
+function show(id) { document.getElementById(id).classList.remove('hidden'); }
+
+const Game = {
+    state: "HOME", pHP: 100, eHP: 100, energy: 100,
+    units: [], obstacles: [], path: [], isDrawing: false,
+    enemyBuildTimer: 0,
+
+    launch: (n) => {
+        hideScreens(); show("game-ui");
+        Game.state = "PLAYING"; Game.currentStage = n;
+        Game.pHP = 100; Game.eHP = 100; Game.energy = 100; Game.units = [];
+        Game.obstacles = [{x: canvas.width/2, y: canvas.height/2, w: 40, h: 120, life: 9999, type: 'rock'}];
+        Game.enemyBuildTimer = 0;
+    },
+
+    setAdvice: (txt) => { document.getElementById('advice-text').innerText = txt; }
+};
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+
+function loop() {
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    if(Game.state === "PLAYING") {
+        document.getElementById('p-hp-bar').style.width = Game.pHP + "%";
+        document.getElementById('p-hp-num').innerText = Math.ceil(Game.pHP);
+        document.getElementById('e-hp-bar').style.width = Game.eHP + "%";
+        document.getElementById('e-hp-num').innerText = Math.ceil(Game.eHP);
+        
+        Game.energy = Math.min(100, Game.energy + 0.12);
+        document.getElementById('energy-bar').style.width = Game.energy + "%";
+
+        // アドバイス更新
+        const pUnits = Game.units.filter(u => u.side === 'player').length;
+        const eUnitsNear = Game.units.filter(u => u.side === 'enemy' && u.x < 300).length;
+        if(eUnitsNear > 0) Game.setAdvice("敵が接近中！○を描いて防衛せよ！");
+        else if(Game.energy > 80 && pUnits < 2) Game.setAdvice("エネルギー十分。○を描いて攻めよう！");
+        else Game.setAdvice("敵の城を目指して進軍中...");
+
+        // 敵の建築 (12秒おき、8秒持続)
+        Game.enemyBuildTimer++;
+        if(Game.enemyBuildTimer > 720) {
+            const wallY = 150 + Math.random() * (canvas.height - 300);
+            Game.obstacles.push({x: canvas.width * 0.65, y: wallY, w: 25, h: 100, life: 20, type: 'temp', timer: 480});
+            Game.enemyBuildTimer = 0;
+        }
+
+        // 障害物描画＆判定
+        Game.obstacles.forEach((o, i) => {
+            ctx.fillStyle = o.type === 'rock' ? "#444" : "rgba(255, 51, 102, 0.7)";
+            ctx.fillRect(o.x - o.w/2, o.y - o.h/2, o.w, o.h);
+            if(o.type === 'temp') {
+                o.timer--;
+                if(o.timer <= 0 || o.life <= 0) Game.obstacles.splice(i, 1);
+            }
+        });
+
+        // 城
+        ctx.fillStyle = 'var(--main)'; ctx.fillRect(10, canvas.height/2-40, 50, 80);
+        ctx.fillStyle = 'var(--enemy)'; ctx.fillRect(canvas.width-60, canvas.height/2-40, 50, 80);
+
+        if(Math.random() < 0.003) spawnUnit('enemy');
+
+        // ユニットAI
+        for(let i = Game.units.length - 1; i >= 0; i--) {
+            let u = Game.units[i];
+            let enemySide = u.side === 'player' ? 'enemy' : 'player';
+            
+            // 索敵
+            let nearest = null; let minDist = 120;
+            Game.units.forEach(u2 => {
+                if(u2.side === enemySide) {
+                    let d = Math.hypot(u.x - u2.x, u.y - u2.y);
+                    if(d < minDist) { minDist = d; nearest = u2; }
+                }
+            });
+
+            if(nearest) {
+                let angle = Math.atan2(nearest.y - u.y, nearest.x - u.x);
+                u.x += Math.cos(angle) * u.speed;
+                u.y += Math.sin(angle) * u.speed;
+                if(minDist < 15) { u.life -= 0.1; nearest.life -= 0.1; }
+            } else {
+                let goalX = u.side === 'player' ? canvas.width : 0;
+                let goalY = canvas.height / 2;
+                let angle = Math.atan2(goalY - u.y, goalX - u.x);
+                
+                // ★ 速度を1/4に調整 (0.5)
+                let vx = Math.cos(angle) * u.speed;
+                let vy = Math.sin(angle) * u.speed;
+                
+                // 衝突判定
+                let hit = false;
+                Game.obstacles.forEach(o => {
+                    if(u.x + vx > o.x-o.w/2-8 && u.x + vx < o.x+o.w/2+8 && u.y + vy > o.y-o.h/2-8 && u.y + vy < o.y+o.h/2+8) {
+                        hit = true;
+                        if(o.type === 'temp') o.life -= 0.02; // 壁を削る
+                    }
+                });
+
+                if(!hit) {
+                    u.x += vx; u.y += vy;
+                } else {
+                    // 迂回ロジック
+                    u.y += (u.y < canvas.height/2) ? -u.speed : u.speed;
+                }
+            }
+
+            ctx.fillStyle = u.side === 'player' ? 'var(--main)' : 'var(--enemy)';
+            ctx.beginPath(); ctx.arc(u.x, u.y, 7, 0, Math.PI*2); ctx.fill();
+
+            if(u.side === 'player' && u.x > canvas.width - 70) { Game.eHP -= 5; u.life = 0; }
+            if(u.side === 'enemy' && u.x < 70) { Game.pHP -= 5; u.life = 0; }
+            if(u.life <= 0) Game.units.splice(i, 1);
+        }
+
+        if(Game.isDrawing) {
+            ctx.beginPath(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+            ctx.moveTo(Game.path[0].x, Game.path[0].y);
+            Game.path.forEach(p => ctx.lineTo(p.x, p.y)); ctx.stroke();
+        }
+
+        if(Game.eHP <= 0) { alert("MISSION COMPLETE!"); localStorage.setItem('gg_v4_cleared', Game.currentStage); UI.goStageSelect(); }
+        if(Game.pHP <= 0) { alert("MISSION FAILED..."); UI.goHome(); }
+    }
+    requestAnimationFrame(loop);
+}
+
+function spawnUnit(side) {
+    const x = side === 'player' ? 80 : canvas.width - 80;
+    const y = canvas.height / 2 + (Math.random()*40-20);
+    // スピードを4分の1(0.5)に設定
+    Game.units.push({ x, y, side, life: 10, speed: 0.5 });
+}
+
+function analyze(p) {
+    const x = p.map(a => a.x), w = Math.max(...x) - Math.min(...x);
+    const d = Math.hypot(p[0].x - p[p.length-1].x, p[0].y - p[p.length-1].y);
+    return (d < 60 && w > 30) ? 'CIRCLE' : null;
+}
+
+const getXY = e => ({ x: (e.touches ? e.touches[0].clientX : e.clientX), y: (e.touches ? e.touches[0].clientY : e.clientY) });
+canvas.addEventListener('mousedown', e => { if(Game.state === "PLAYING") { Game.isDrawing = true; Game.path = [getXY(e)]; } });
+window.addEventListener('mousemove', e => { if(Game.isDrawing) Game.path.push(getXY(e)); });
+window.addEventListener('mouseup', () => {
+    if(!Game.isDrawing) return;
+    Game.isDrawing = false;
+    if(analyze(Game.path) === 'CIRCLE' && Game.energy >= 40) {
+        Game.energy -= 40; spawnUnit('player');
+    }
+});
+
+window.onload = loop;
+</script>
+</body>
+</html>
